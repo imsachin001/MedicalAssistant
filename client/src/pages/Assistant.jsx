@@ -80,10 +80,13 @@ const Assistant = ({ token }) => {
         body: JSON.stringify({ message: input, history: [...messages, userMsg], sessionId }),
       });
       const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || `Request failed (${res.status})`);
+      }
       setMessages((msgs) => [...msgs, { role: 'assistant', text: data.answer }]);
       if (data.sessionId) setSessionId(data.sessionId);
     } catch (err) {
-      setMessages((msgs) => [...msgs, { role: 'assistant', text: 'Error contacting assistant.' }]);
+      setMessages((msgs) => [...msgs, { role: 'assistant', text: err.message || 'Error contacting assistant.' }]);
     }
     setLoading(false);
   };
@@ -143,7 +146,8 @@ const Assistant = ({ token }) => {
                         model: msg.text.model_used,
                         type: msg.text.type,
                         priority: msg.text.priority,
-                        contextCount: msg.text.context_count
+                        contextCount: msg.text.context_count,
+                        sources: msg.text.sources
                       };
                     } else {
                       // Legacy structured format
@@ -211,7 +215,10 @@ const Assistant = ({ token }) => {
                             <span>📝 {metadata.type} • </span>
                           )}
                           {metadata.contextCount > 0 && (
-                            <span>📚 {metadata.contextCount} sources</span>
+                            <span>📚 {metadata.contextCount} passages</span>
+                          )}
+                          {metadata.sources?.length > 0 && (
+                            <div>References: {metadata.sources.join(', ')}</div>
                           )}
                         </div>
                       )}

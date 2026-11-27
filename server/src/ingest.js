@@ -8,7 +8,10 @@ import { Pinecone } from "@pinecone-database/pinecone";
 // ----------- CONFIG -----------------
 const __dirname = path.resolve();
 const docsFolder = path.join(__dirname, "docs");
-const indexName = "medical-knowledge"; // must exist in Pinecone
+const indexName = process.env.PINECONE_INDEX_NAME || "medical-knowledge";
+const indexDimension = 384;
+const pineconeCloud = process.env.PINECONE_CLOUD || "aws";
+const pineconeRegion = process.env.PINECONE_REGION || "us-east-1";
 const BATCH_SIZE = 50;
 // ------------------------------------
 
@@ -18,12 +21,47 @@ const pc = new Pinecone({
 });
 const index = pc.index(indexName);
 
-// 2. Load Hugging Face embedding model
-console.log("⏳ Loading embedding model...");
-const extractor = await pipeline("feature-extraction", "Xenova/all-MiniLM-L6-v2");
-console.log("✅ Model loaded");
+async function ensurePineconeIndex() {
+  const { indexes = [] } = await pc.listIndexes();
+  const existingIndex = indexes.find(item => item.name === indexName);
 
-// 3. Embed text into vectors
+  if (existingIndex) {
+    if (existingIndex.dimension !== indexDimension) {
+      throw new Error(
+        `Pinecone index "${indexName}" has dimension ${existingIndex.dimension}; ` +
+        `Xenova/all-MiniLM-L6-v2 requires ${indexDimension}.`
+      );
+    }
+    return;
+  }
+
+  console.log(`Creating Pinecone index "${indexName}" (${indexDimension} dimensions)...`);
+  await pc.createIndex({
+    name: indexName,
+    dimension: indexDimension,
+    metric: "cosine",
+    spec: {
+      serverless: {
+        cloud: pineconeCloud,
+        region: pineconeRegion
+      }
+    }
+  });
+
+  const readyDeadline = Date.now() + 120000;
+  while (Date.now() < readyDeadline) {
+    const createdIndex = await pc.describeIndex(indexName);
+    if (createdIndex.status?.ready) {
+      return;
+    }
+    await new Promise(resolve => setTimeout(resolve, 3000));
+  }
+  throw new Error(`Pinecone index "${indexName}" was not ready within 2 minutes.`);
+}
+
+let extractor;
+
+// 2. Embed text into vectors
 async function embedText(text) {
   const result = await extractor(text, { pooling: "mean", normalize: true });
   return Array.from(result.data);
@@ -85,6 +123,11 @@ async function ingest() {
     console.error("❌ No PDF files found in docs/");
     return;
   }
+
+  await ensurePineconeIndex();
+  console.log("⏳ Loading embedding model...");
+  extractor = await pipeline("feature-extraction", "Xenova/all-MiniLM-L6-v2");
+  console.log("✅ Model loaded");
 
   for (const pdfFile of pdfFiles) {
     const pdfPath = path.join(docsFolder, pdfFile);

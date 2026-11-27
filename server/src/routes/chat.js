@@ -6,8 +6,10 @@ import {
   generateAnswer,
   getRelevantChunks,
   generateFallback,
-  detectIntent
-} from "../lightweight_query.js";
+  classifyMessage,
+  getRecentConversationHistory,
+  buildRetrievalQuery
+} from "../query.js";
 
 const router = express.Router();
 router.use(requireAuth);
@@ -71,35 +73,58 @@ router.post("/", async (req, res) => {
   try {
     console.log(`📨 New chat request: "${message.substring(0, 50)}..."`);
     
-    // 1) Build retrieval query (use recent history + current)
-    let retrievalQuery = message;
-    if (Array.isArray(history) && history.length > 0) {
-      const recent = history.slice(-4).map(m => 
-        `${m.role === "user" ? "User" : "Assistant"}: ${typeof m.text === "string" ? m.text : JSON.stringify(m.text)}`
-      ).join("\n");
-      retrievalQuery = recent + "\nUser: " + message;
+    // 1) Classify and route before retrieval so non-medical and urgent messages
+    // do not incur a database/model round trip.
+    const recentHistory = getRecentConversationHistory(history, message);
+    const routing = classifyMessage(message, recentHistory);
+    const intent = routing.intent;
+    let contextChunks = [];
+    let medicalResult;
+
+    console.log(`🎯 Route: ${routing.route} | intent: ${intent}`);
+
+    if (routing.route === "medical" || routing.route === "followup") {
+      const retrievalQuery = buildRetrievalQuery(recentHistory, message);
+      const retrieval = await getRelevantChunks(retrievalQuery, intent, 10);
+      contextChunks = retrieval.matches;
+      console.log(`📚 Found ${contextChunks.length} context chunks, max score: ${retrieval.maxScore.toFixed(3)}`);
+      medicalResult = await generateAnswer({ message, history: recentHistory, sessionId }, contextChunks);
+    } else if (routing.route === "emergency") {
+      medicalResult = {
+        ok: true,
+        type: "emergency",
+        message: "Some symptoms you mentioned may need immediate attention. Call your local emergency number or go to the nearest emergency department now. If you feel faint, confused, or severely unwell, ask someone nearby to stay with you and do not drive yourself.",
+        model_used: "safety_router",
+        priority: "critical"
+      };
+    } else if (routing.route === "social") {
+      const isThanks = /\b(?:thanks|thank you|thx)\b/i.test(message);
+      medicalResult = {
+        ok: true,
+        type: "social",
+        message: isThanks
+          ? "You're welcome! I'm here if you have another health question."
+          : "Hi! I can help with general health information, symptoms, first aid, medications, and nutrition. What would you like to know?",
+        model_used: "conversation_router"
+      };
+    } else {
+      medicalResult = {
+        ok: true,
+        type: "redirect",
+        message: "I'm focused on health information, so I can't help with that request. I can explain health topics, symptoms, basic first aid, medication information, or nutrition.",
+        model_used: "conversation_router"
+      };
     }
-
-    // 2) Determine intent and get relevant context
-    const intent = detectIntent(message);
-    console.log(`🎯 Intent: ${intent}`);
-    
-    const { matches: contextChunks, maxScore } = await getRelevantChunks(retrievalQuery, intent, 10);
-    console.log(`📚 Found ${contextChunks.length} context chunks, max score: ${maxScore.toFixed(3)}`);
-
-    // 3) Generate enhanced medical response
-    const medicalResult = await generateAnswer({ message, history, sessionId }, contextChunks);
     
     let assistantResponse;
-    let responseMessage;
 
     if (medicalResult.ok) {
       // Success case
-      responseMessage = medicalResult.message;
       assistantResponse = {
         message: medicalResult.message,
         model_used: medicalResult.model_used,
-        context_count: medicalResult.context_count,
+        context_count: medicalResult.context_count || contextChunks.length,
+        sources: medicalResult.sources || [],
         type: medicalResult.type,
         priority: medicalResult.priority || "normal"
       };
@@ -109,11 +134,21 @@ router.post("/", async (req, res) => {
       // Fallback case
       console.log(`⚠️ Medical model failed (${medicalResult.reason}), using fallback...`);
       
-      const fallbackResult = await generateFallback({ message, history });
-      responseMessage = fallbackResult.message;
+      const fallbackResult = await generateFallback({ message, history: recentHistory }, contextChunks);
+      if (!fallbackResult.ok) {
+        console.error("[chat] Gemini fallback failed:", fallbackResult.details);
+        return res.status(503).json({
+          error: fallbackResult.error,
+          details: process.env.NODE_ENV === "development" ? fallbackResult.details : undefined
+        });
+      }
+
       assistantResponse = {
         message: fallbackResult.message,
         type: "fallback",
+        model_used: fallbackResult.model_used,
+        context_count: contextChunks.length,
+        sources: [...new Set(contextChunks.map(chunk => chunk.metadata?.source).filter(Boolean))],
         fallback_reason: medicalResult.reason
       };
     }
@@ -135,7 +170,7 @@ router.post("/", async (req, res) => {
 
     // Add messages to session
     chatSession.messages.push({ role: "user", text: message });
-    chatSession.messages.push({ role: "assistant", text: responseMessage });
+    chatSession.messages.push({ role: "assistant", text: assistantResponse });
     chatSession.updatedAt = new Date();
     
     await chatSession.save();
