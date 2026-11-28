@@ -53,7 +53,7 @@ async function queryGemini(prompt, responseMimeType) {
   const generationConfig = {
     temperature: 0.3,
     topP: 0.8,
-    maxOutputTokens: 1024
+    maxOutputTokens: 512
   };
   if (responseMimeType) {
     generationConfig.responseMimeType = responseMimeType;
@@ -126,6 +126,7 @@ export async function classifyMessage(message, history = []) {
     "Use the full conversation to resolve short follow-ups. A followup is a health-related continuation; use medical for a new health question.",
     "Classify natural health and wellbeing statements by meaning, not by a fixed list of medical keywords. Feeling dizzy or unwell is medical; low or negative mood is a wellbeing concern; positive energy is a general conversational statement. Never classify these as unrelated just because they lack a medical term.",
     "Use emergency only when the user describes a possible current urgent danger, not when asking educationally about an emergency or condition.",
+    "For emergency messages, treat the situation as current unless the wording clearly makes it hypothetical or past; advise local emergency services immediately and do not ask routine medical follow-up questions. Distinguish negated symptoms (for example 'I do not have chest pain') from active ones.",
     "Use social for greetings, thanks, and ordinary pleasantries. Use unrelated for requests clearly outside health or wellbeing support.",
     "intent must be one of: general, symptoms, treatments, food, causes, suggestions, when_to_see_doctor.",
     "For medical or followup, provide a concise standalone searchQuery that preserves the user's current concern and resolves references from conversation. For other routes, use an empty searchQuery.",
@@ -213,7 +214,9 @@ export async function getRelevantChunks(query, intent = null, topK = TOPK) {
 export async function generateAnswer({ message, history = [], intent = "general" }, contextChunks = []) {
   try {
     const recentHistory = getRecentConversationHistory(history, message);
-    const preferred = contextChunks.slice(0, 6);
+    const preferred = contextChunks.slice(0, 6).filter(chunk =>
+      typeof chunk.metadata?.text === "string" && chunk.metadata.text.trim()
+    );
     const contextText = preferred.map((c, i) => {
       const meta = c.metadata || {};
       const head = meta.disease ? `${meta.disease} (${meta.section || "general"})` : `${meta.section || "general"}`;
@@ -221,10 +224,13 @@ export async function generateAnswer({ message, history = [], intent = "general"
     }).join("\n\n");
 
     const promptLines = [];
-    promptLines.push("You are a helpful medical and wellbeing information assistant. Give practical, safe, general information in a warm, direct, empathetic tone.");
-    promptLines.push("Answer the user's latest request in the context of the recent conversation. Do not repeat previous answers unless asked.");
-    promptLines.push("Use relevant retrieved documents together with reliable general knowledge. Synthesize both; do not force irrelevant passages into the answer or claim a source supports something it does not.");
-    promptLines.push("Do not refuse merely because a question concerns health. Give useful general information and low-risk self-care suggestions. Do not diagnose or prescribe, and include appropriate warning signs or care-seeking advice.");
+    promptLines.push("You are a medical information assistant. Be warm, clear, cautious, and concise.");
+    promptLines.push("Answer only what the user asked, using recent conversation to understand short follow-ups. Do not repeat prior answers or add background explanations, lists of possible causes, or medical terminology unless asked.");
+    promptLines.push("Use retrieved passages only when directly relevant, as the primary source for medical facts. Never dump or summarize passages that are not needed to answer the question. Do not invent facts, citations, or source support.");
+    promptLines.push("If no relevant retrieved passages are provided, say briefly that the available references do not answer the question. You may offer cautious general safety guidance, clearly identified as general guidance, and ask a focused clarifying question when useful. Do not fill the gap with unsupported medical explanations.");
+    promptLines.push("Never diagnose, prescribe personalized medication or dosages, or advise stopping prescribed medication. Do not reassure users that potentially serious symptoms are harmless. For severe, worsening, persistent, or concerning symptoms, recommend appropriate professional care.");
+    promptLines.push("For a symptom report, prioritize immediate safety and ask at most one or two focused triage questions; do not give an unsolicited explanation of possible causes. For a direct factual question, answer it directly.");
+    promptLines.push("Response format: plain conversational text, usually 2-4 short sentences and no more than 100 words. Use bullets only when they materially improve clarity.");
     promptLines.push(`The AI router classified this as a ${intent} request.`);
     promptLines.push("");
     promptLines.push("Recent conversation (oldest first):");

@@ -48,14 +48,13 @@ router.post("/", async (req, res) => {
 
   try {
     console.log(`📨 New chat request: "${message.substring(0, 50)}..."`);
-    
-    // Let Gemini classify the request before deciding whether RAG is needed.
     const recentHistory = getRecentConversationHistory(history, message);
-    const routing = await classifyMessage(message, recentHistory);
-    const intent = routing.intent;
     let contextChunks = [];
     let medicalResult;
+    let intent = "general";
 
+    const routing = await classifyMessage(message, recentHistory);
+    intent = routing.intent;
     console.log(`🎯 Route: ${routing.route} | intent: ${intent}`);
 
     if (routing.route === "medical" || routing.route === "followup") {
