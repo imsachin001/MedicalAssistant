@@ -77,7 +77,7 @@ router.post("/", async (req, res) => {
     }
     
     if (!medicalResult.ok) {
-      console.error("[chat] Gemini answer generation failed:", medicalResult.raw || medicalResult.reason);
+      console.error("[chat] Groq answer generation failed:", medicalResult.raw || medicalResult.reason);
       return res.status(503).json({
         error: "The assistant could not generate a response. Please try again.",
         details: process.env.NODE_ENV === "development" ? medicalResult.raw : undefined
@@ -93,7 +93,12 @@ router.post("/", async (req, res) => {
       priority: medicalResult.priority || "normal"
     };
 
-    console.log(`✅ Response generated using ${medicalResult.model_used || "unknown model"}`);
+    console.log("[chat] Response metadata:", {
+      model: assistantResponse.model_used || "unknown model",
+      type: assistantResponse.type,
+      passages: assistantResponse.context_count,
+      sources: assistantResponse.sources
+    });
 
     // 4) Save to database
     let chatSession = null;
@@ -129,7 +134,7 @@ router.post("/", async (req, res) => {
 
   } catch (err) {
     console.error("❌ Chat error:", err);
-    const isAiProviderError = /gemini|generativelanguage|quota|rate limit/i.test(err.message || "");
+    const isAiProviderError = /groq|api\.groq\.com|quota|rate limit/i.test(err.message || "");
     return res.status(isAiProviderError ? 503 : 500).json({
       error: isAiProviderError
         ? "The AI service is temporarily unavailable. Please try again later."

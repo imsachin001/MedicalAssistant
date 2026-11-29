@@ -586,52 +586,51 @@ async function queryOllamaLight(prompt, model = 'gemma3:1b') {
   }
 }
 
-async function queryGeminiLight(prompt) {
-  const apiKey = process.env.GEMINI_API_KEY;
+async function queryGroqLight(prompt) {
+  const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) return null;
 
-  const model = process.env.GEMINI_MODEL || 'gemini-2.0-flash';
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const model = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
 
   try {
-    const response = await fetch(url, {
+    const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${apiKey}`
+      },
       body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.3,
-          topP: 0.8,
-          maxOutputTokens: 220
-        }
-      })
+        model,
+        messages: [{ role: 'user', content: prompt }],
+        temperature: 0.3,
+        top_p: 0.8,
+        max_completion_tokens: 220
+      }),
+      signal: AbortSignal.timeout(300000)
     });
 
     const data = await response.json();
     if (!response.ok) {
-      throw new Error(data.error?.message || `Gemini request failed with status ${response.status}`);
+      throw new Error(data.error?.message || `Groq request failed with status ${response.status}`);
     }
 
-    const text = data.candidates?.[0]?.content?.parts
-      ?.map(part => part.text || '')
-      .join('')
-      .trim();
+    const text = data.choices?.[0]?.message?.content?.trim();
 
     return text || null;
   } catch (error) {
-    console.error('Gemini query error:', error.message);
+    console.error('Groq query error:', error.message);
     return null;
   }
 }
 
 async function queryAIModel(prompt) {
-  if (process.env.GEMINI_API_KEY) {
-    console.log('🤖 Querying Gemini...');
-    const geminiResponse = await queryGeminiLight(prompt);
-    if (geminiResponse) {
+  if (process.env.GROQ_API_KEY) {
+    console.log('🤖 Querying Groq...');
+    const groqResponse = await queryGroqLight(prompt);
+    if (groqResponse) {
       return {
-        response: geminiResponse,
-        model: process.env.GEMINI_MODEL || 'gemini-2.0-flash'
+        response: groqResponse,
+        model: process.env.GROQ_MODEL || 'openai/gpt-oss-120b'
       };
     }
   }

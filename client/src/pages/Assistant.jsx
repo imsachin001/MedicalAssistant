@@ -143,11 +143,7 @@ const Assistant = ({ token }) => {
                     if (msg.text.message) {
                       displayContent = msg.text.message;
                       metadata = {
-                        model: msg.text.model_used,
-                        type: msg.text.type,
-                        priority: msg.text.priority,
-                        contextCount: msg.text.context_count,
-                        sources: msg.text.sources
+                        priority: msg.text.priority
                       };
                     } else {
                       // Legacy structured format
@@ -197,31 +193,6 @@ const Assistant = ({ token }) => {
                         {typeof displayContent === 'string' ? displayContent : JSON.stringify(displayContent)}
                       </div>
                       
-                      {/* Metadata footer */}
-                      {metadata && (
-                        <div style={{
-                          marginTop: '12px',
-                          padding: '8px 12px',
-                          background: '#f8fafc',
-                          borderRadius: '6px',
-                          fontSize: '12px',
-                          color: '#64748b',
-                          borderLeft: '3px solid #cbd5e1'
-                        }}>
-                          {metadata.model && (
-                            <span>🤖 {metadata.model} • </span>
-                          )}
-                          {metadata.type && (
-                            <span>📝 {metadata.type} • </span>
-                          )}
-                          {metadata.contextCount > 0 && (
-                            <span>📚 {metadata.contextCount} passages</span>
-                          )}
-                          {metadata.sources?.length > 0 && (
-                            <div>References: {metadata.sources.join(', ')}</div>
-                          )}
-                        </div>
-                      )}
                     </div>
                   );
                 })()

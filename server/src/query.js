@@ -5,7 +5,7 @@ import { pipeline } from "@xenova/transformers";
 
 // -------- CONFIG ----------
 const INDEX_NAME = process.env.PINECONE_INDEX_NAME || "medical-knowledge";
-const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.0-flash";
+const GROQ_MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-120b";
 const PINECONE_API_KEY = process.env.PINECONE_API_KEY;
 const TOPK = 8;
 // ---------------------------
@@ -43,46 +43,42 @@ function cosineSimilarity(a = [], b = []) {
   return dot / (Math.sqrt(na) * Math.sqrt(nb));
 }
 
-async function queryGemini(prompt, responseMimeType) {
-  const apiKey = process.env.GEMINI_API_KEY;
+async function queryGroq(prompt, responseMimeType) {
+  const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) {
-    throw new Error("GEMINI_API_KEY is required to generate answers");
+    throw new Error("GROQ_API_KEY is required to generate answers");
   }
 
-  const model = process.env.GEMINI_MODEL || GEMINI_MODEL;
-  const generationConfig = {
+  const model = process.env.GROQ_MODEL || GROQ_MODEL;
+  const body = {
+    model,
+    messages: [{ role: "user", content: prompt }],
     temperature: 0.3,
-    topP: 0.8,
-    maxOutputTokens: 512
+    top_p: 0.8,
+    max_completion_tokens: 512
   };
-  if (responseMimeType) {
-    generationConfig.responseMimeType = responseMimeType;
+  if (responseMimeType === "application/json") {
+    body.response_format = { type: "json_object" };
   }
 
-  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "x-goog-api-key": apiKey
+      "Authorization": `Bearer ${apiKey}`
     },
-    body: JSON.stringify({
-      contents: [{ role: "user", parts: [{ text: prompt }] }],
-      generationConfig
-    }),
+    body: JSON.stringify(body),
     signal: AbortSignal.timeout(300000)
   });
 
   const data = await res.json();
   if (!res.ok) {
-    throw new Error(data.error?.message || `Gemini request failed: ${res.status} ${res.statusText}`);
+    throw new Error(data.error?.message || `Groq request failed: ${res.status} ${res.statusText}`);
   }
 
-  const text = data.candidates?.[0]?.content?.parts
-    ?.map(part => part.text || "")
-    .join("")
-    .trim();
+  const text = data.choices?.[0]?.message?.content?.trim();
   if (!text) {
-    throw new Error("Gemini returned no answer text");
+    throw new Error("Groq returned no answer text");
   }
   return text;
 }
@@ -137,31 +133,31 @@ export async function classifyMessage(message, history = []) {
     "",
     `Latest user message: ${message}`
   ].join("\n");
-  const raw = await queryGemini(prompt, "application/json");
+  const raw = await queryGroq(prompt, "application/json");
 
   let classification;
   try {
     classification = JSON.parse(raw);
   } catch (error) {
-    throw new Error(`Gemini returned invalid routing JSON: ${error.message}`);
+    throw new Error(`Groq returned invalid routing JSON: ${error.message}`);
   }
 
   const routes = ["medical", "followup", "emergency", "social", "general", "unrelated"];
   const intents = ["general", "symptoms", "treatments", "food", "causes", "suggestions", "when_to_see_doctor"];
   if (!routes.includes(classification.route) || !intents.includes(classification.intent)) {
-    throw new Error("Gemini returned an unsupported route or intent");
+    throw new Error("Groq returned an unsupported route or intent");
   }
   if (typeof classification.searchQuery !== "string" || typeof classification.response !== "string") {
-    throw new Error("Gemini routing response is missing searchQuery or response text");
+    throw new Error("Groq routing response is missing searchQuery or response text");
   }
   if (["medical", "followup"].includes(classification.route) && !classification.searchQuery.trim()) {
-    throw new Error("Gemini did not provide a search query for a health request");
+    throw new Error("Groq did not provide a search query for a health request");
   }
   if (!["medical", "followup"].includes(classification.route) && !classification.response.trim()) {
-    throw new Error("Gemini did not provide a response for a direct conversational route");
+    throw new Error("Groq did not provide a response for a direct conversational route");
   }
 
-  return { ...classification, model_used: GEMINI_MODEL };
+  return { ...classification, model_used: process.env.GROQ_MODEL || GROQ_MODEL };
 }
 
 /**
@@ -241,12 +237,12 @@ export async function generateAnswer({ message, history = [], intent = "general"
     promptLines.push("");
     promptLines.push(`Latest user message: ${message}`);
 
-    const raw = await queryGemini(promptLines.join("\n"));
+    const raw = await queryGroq(promptLines.join("\n"));
     return {
       ok: true,
       type: "medical",
       message: raw,
-      model_used: GEMINI_MODEL,
+      model_used: process.env.GROQ_MODEL || GROQ_MODEL,
       context_count: preferred.length,
       sources: [...new Set(preferred.map(chunk => chunk.metadata?.source).filter(Boolean))]
     };
